@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Stock Predictor — Pyodide (NSE)</title>
+  <!-- Tailwind CSS -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <!-- Icons -->
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <!-- Chart.js -->
+  <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+  <!-- Pyodide -->
+  <script src="https://cdn.jsdelivr.net/pyodide/v0.26.3/full/pyodide.js"></script>
+  <style>
+    :root{color-scheme:light dark}
+    body{background:#0b1220;}
+    .card{background:linear-gradient(180deg, #0f172a 0%, #0b1220 100%);border:1px solid rgba(255,255,255,0.08);}
+    .soft{backdrop-filter:blur(8px)}
+  </style>
+</head>
+<body class="min-h-screen text-slate-100">
+  <div class="max-w-6xl mx-auto px-4 py-8">
+    <header class="flex items-center justify-between mb-6">
+      <h1 class="text-2xl md:text-3xl font-semibold tracking-tight">📈 Stock Predictor — <span class="text-sky-300">Pyodide</span></h1>
+      <div class="text-xs md:text-sm text-slate-300">NSE tickers • Client‑side • No server</div>
+    </header>
+
+    <!-- Controls Card -->
+    <section class="card rounded-2xl p-5 md:p-6 soft shadow-xl">
+      <div class="grid md:grid-cols-3 gap-4 items-end">
+        <div>
+          <label class="block text-sm text-slate-300 mb-2">Choose a stock (NSE)</label>
+          <select id="symbol" class="w-full bg-slate-900/60 border border-slate-700 rounded-xl px-3 py-2 focus:outline-none focus:ring-2 focus:ring-sky-500">
+            <!-- populated by JS -->
+          </select>
+        </div>
+        <div class="grid grid-cols-2 gap-3">
+          <button id="predictBtn" class="col-span-2 md:col-span-1 inline-flex items-center justify-center gap-2 bg-sky-500 hover:bg-sky-400 text-slate-900 font-medium px-4 py-2.5 rounded-xl transition">
+            <span class="i" data-lucide="sparkles"></span>
+            Predict Next Price
+          </button>
+          <button id="last30Btn" class="inline-flex items-center justify-center gap-2 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-200 px-4 py-2.5 rounded-xl transition">
+            <span class="i" data-lucide="refresh-ccw"></span>
+            Refresh Prices
+          </button>
+        </div>
+        <div class="text-xs text-slate-400 leading-5">
+          Uses Yahoo Finance chart API (1‑month, 1d interval). Prediction uses a 10‑day linear model computed in Python (Pyodide). MAPE shown on last 7 closes.
+        </div>
+      </div>
+    </section>
+
+    <!-- Results & Chart -->
+    <section class="mt-6 grid lg:grid-cols-3 gap-6">
+      <div class="lg:col-span-1 card rounded-2xl p-5 md:p-6 soft">
+        <h2 class="text-lg font-semibold mb-4">🔮 Prediction Result</h2>
+        <div id="resultBox" class="space-y-2 text-sm">
+          <div class="text-slate-400">Select a stock and click <em>Predict Next Price</em>.</div>
+        </div>
+      </div>
+      <div class="lg:col-span-2 card rounded-2xl p-5 md:p-6 soft">
+        <div class="flex items-center justify-between mb-3">
+          <h2 class="text-lg font-semibold">📊 Last 30 Days & Prediction</h2>
+          <div id="loading" class="hidden text-xs text-slate-300 inline-flex items-center gap-2"><span class="w-3 h-3 animate-spin rounded-full border-2 border-slate-500 border-t-transparent"></span> Loading…</div>
+        </div>
+        <canvas id="chart" height="160"></canvas>
+      </div>
+    </section>
+
+    <footer class="mt-10 text-xs text-slate-400">
+      Tip: Yahoo may rate‑limit/CORS‑block occasionally. If a fetch fails, try another symbol or hit refresh.
+    </footer>
+  </div>
+
+  <script>
+    // --- UI helpers ---
+    lucide.createIcons();
+    const POPULAR_STOCKS = {
+      "RELIANCE.NS": "Reliance",
+      "TCS.NS": "TCS",
+      "INFY.NS": "Infosys",
+      "HDFCBANK.NS": "HDFC Bank",
+      "ICICIBANK.NS": "ICICI Bank",
+      "LT.NS": "L&T",
+      "SBIN.NS": "SBI",
+      "HINDUNILVR.NS": "HUL",
+      "ITC.NS": "ITC",
+      "AXISBANK.NS": "Axis Bank",
+      "COALINDIA.NS": "Coal India",
+      "NTPC.NS": "NTPC",
+      "POWERGRID.NS": "Power Grid",
+      "ONGC.NS": "ONGC",
+      "BPCL.NS": "BPCL",
+      "BAJFINANCE.NS": "Bajaj Finance",
+      "MARUTI.NS": "Maruti",
+      "TATAMOTORS.NS": "Tata Motors",
+      "WIPRO.NS": "Wipro",
+      "ADANIENT.NS": "Adani Enterprises",
+      "TECHM.NS": "Tech Mahindra",
+      "HCLTECH.NS": "HCL Technologies",
+      "SUNPHARMA.NS": "Sun Pharmaceutical",
+      "NESTLEIND.NS": "Nestle India",
+      "ASIANPAINT.NS": "Asian Paints",
+      "ULTRACEMCO.NS": "UltraTech Cement",
+      "M&M.NS": "Mahindra & Mahindra"
+    };
+
+    const symbolSel = document.getElementById('symbol');
+    for (const [sym, name] of Object.entries(POPULAR_STOCKS)) {
+      const opt = document.createElement('option');
+      opt.value = sym; opt.textContent = `${name} (${sym})`;
+      symbolSel.appendChild(opt);
+    }
+    symbolSel.value = 'RELIANCE.NS';
+
+    const resultBox = document.getElementById('resultBox');
+    const loadingEl = document.getElementById('loading');
+
+    // --- Chart setup ---
+    let chart;
+    function renderChart(labels, closes, nextPoint){
+      const ctx = document.getElementById('chart');
+      if (chart) chart.destroy();
+      const datasets = [
+        { label: 'Close', data: closes, tension: 0.3, borderWidth: 2 },
+      ];
+      if (nextPoint) {
+        // add predicted point as an extra data point
+        labels = [...labels, nextPoint.label];
+        datasets.push({ label: 'Predicted', data: [...Array(closes.length).fill(null), nextPoint.value], pointRadius: 5, showLine:false, borderWidth:2 });
+      }
+      chart = new Chart(ctx, {
+        type: 'line',
+        data: { labels, datasets },
+        options: { responsive: true, plugins:{ legend:{ labels:{ color:'#cbd5e1' } } }, scales:{ x:{ ticks:{ color:'#94a3b8' } }, y:{ ticks:{ color:'#94a3b8' }, grid:{ color:'rgba(148,163,184,.15)'} } } }
+      });
+    }
+
+    // --- Yahoo Finance fetch ---
+    async function fetchYahoo(symbol){
+      // 1 month daily candles
+      const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(symbol)}?range=1mo&interval=1d`;
+      const res = await fetch(url, { cache: 'no-store' });
+      if (!res.ok) throw new Error(`Yahoo API error ${res.status}`);
+      const json = await res.json();
+      const r = json?.chart?.result?.[0];
+      const ts = r?.timestamp || [];
+      const closes = r?.indicators?.quote?.[0]?.close || [];
+      if (!ts.length || !closes.length) throw new Error('No data received');
+      // Map to readable dates & filter NaNs
+      const data = ts.map((t, i) => ({ t: new Date(t*1000), c: closes[i]})).filter(d=>Number.isFinite(d.c));
+      return data;
+    }
+
+    // --- Pyodide: Python for regression & metrics ---
+    let pyodideReady;
+    async function initPy(){
+      if (pyodideReady) return pyodideReady;
+      pyodideReady = (async () => {
+        const py = await loadPyodide();
+        await py.runPythonAsync(`
+import json, math
+import numpy as np
+
+def calc_mape(y_true, y_pred):
+    y_true = np.array(y_true, dtype=float).flatten()
+    y_pred = np.array(y_pred, dtype=float).flatten()
+    mask = y_true != 0
+    if not mask.any():
+        return None
+    return float(np.mean(np.abs((y_true[mask]-y_pred[mask])/y_true[mask]))*100.0)
+
+# Predict using last 10 closes via simple linear regression (polyfit degree=1)
+# Returns dict with current, predicted, change%, mape(last 7), and fitted series
+
+def predict_next(closes):
+    closes = [float(x) for x in closes if np.isfinite(x)]
+    if len(closes) < 10:
+        return {"error":"Need at least 10 data points"}
+    y = np.array(closes[-10:], dtype=float)
+    x = np.arange(len(y), dtype=float)
+    a,b = np.polyfit(x, y, 1)  # y = a*x + b
+    next_val = float(a*len(y) + b)
+    fit = a*x + b
+    mape7 = calc_mape(y[-7:], fit[-7:])
+    last = float(y[-1])
+    change_pct = float((next_val - last)/last * 100.0)
+    return {
+        "current": round(last,2),
+        "predicted": round(next_val,2),
+        "change_pct": round(change_pct,2),
+        "mape7": None if mape7 is None else round(float(mape7),2),
+        "fitted": [float(v) for v in fit.tolist()]
+    }
+        `);
+        return py;
+      })();
+      return pyodideReady;
+    }
+
+    function fmtINR(n){
+      return new Intl.NumberFormat('en-IN', { maximumFractionDigits: 2 }).format(n);
+    }
+
+    function showResult(symbol, meta){
+      resultBox.innerHTML = `
+        <div class="grid grid-cols-2 gap-2 text-slate-300">
+          <div class="text-slate-400">Symbol</div><div class="font-medium">${symbol}</div>
+          <div class="text-slate-400">Current Price</div><div class="font-medium">₹${fmtINR(meta.current)}</div>
+          <div class="text-slate-400">Predicted Next</div><div class="font-medium">₹${fmtINR(meta.predicted)}</div>
+          <div class="text-slate-400">Expected Change</div><div class="font-medium">${meta.change_pct}%</div>
+          <div class="text-slate-400">MAPE (last 7)</div><div class="font-medium">${meta.mape7 ?? 'N/A'}%</div>
+        </div>`;
+    }
+
+    async function doRefresh(){
+      const symbol = symbolSel.value;
+      try{
+        loadingEl.classList.remove('hidden');
+        const data = await fetchYahoo(symbol);
+        const labels = data.map(d=>d.t.toISOString().slice(0,10));
+        const closes = data.map(d=>d.c);
+        renderChart(labels, closes);
+        resultBox.innerHTML = `<div class="text-slate-400 text-sm">Fetched ${closes.length} daily closes for <strong>${symbol}</strong>. Click <em>Predict</em> to compute next price.</div>`;
+      }catch(err){
+        console.error(err);
+        resultBox.innerHTML = `<div class="text-red-300">Error fetching prices: ${err.message}</div>`;
+        renderChart([],[]);
+      }finally{
+        loadingEl.classList.add('hidden');
+      }
+    }
+
+    async function doPredict(){
+      const symbol = symbolSel.value;
+      try{
+        loadingEl.classList.remove('hidden');
+        const data = await fetchYahoo(symbol);
+        const labels = data.map(d=>d.t.toISOString().slice(0,10));
+        const closes = data.map(d=>d.c);
+        const py = await initPy();
+        py.globals.set('closes_js', closes);
+        const meta = await py.runPythonAsync(`predict_next(closes_js)`);
+        if (meta.error){
+          resultBox.innerHTML = `<div class="text-red-300">${meta.error}</div>`;
+          renderChart(labels, closes);
+          return;
+        }
+        showResult(symbol, meta);
+        const nextLabel = 'Next';
+        renderChart(labels, closes, { label: nextLabel, value: meta.predicted });
+      }catch(err){
+        console.error(err);
+        resultBox.innerHTML = `<div class="text-red-300">Error: ${err.message}</div>`;
+      }finally{
+        loadingEl.classList.add('hidden');
+      }
+    }
+
+    document.getElementById('predictBtn').addEventListener('click', doPredict);
+    document.getElementById('last30Btn').addEventListener('click', doRefresh);
+
+    // initial fetch
+    doRefresh();
+  </script>
+</body>
+</html>
